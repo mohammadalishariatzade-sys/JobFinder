@@ -23,6 +23,8 @@ from datetime import datetime
 from typing import Dict, List, Set, Tuple, Optional, Any
 import xml.etree.ElementTree as ET
 
+from job_screening import screen_job
+
 # Ensure UTF-8 output encoding on Windows consoles
 if sys.platform == "win32":
     try:
@@ -52,7 +54,12 @@ except ImportError:
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or "9215545350:AAFLFWAak5YkGnLyi03yFV18KJmvBVlTDtg"
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID") or "118524058"
 
-def send_telegram_alert(job: Any, score: float, matched_skills: List[str]) -> bool:
+def send_telegram_alert(
+    job: Any,
+    score: float,
+    matched_skills: List[str],
+    details: Optional[Dict[str, Any]] = None
+) -> bool:
     """Sends a formatted push notification to Telegram when a high match is found."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN") or TELEGRAM_BOT_TOKEN
     chat_id = os.environ.get("TELEGRAM_CHAT_ID") or TELEGRAM_CHAT_ID
@@ -65,6 +72,13 @@ def send_telegram_alert(job: Any, score: float, matched_skills: List[str]) -> bo
     top_skills = ", ".join(matched_skills[:8]) if matched_skills else "General Engineering Profile"
     
     # HTML formatted message prevents parse failures from unescaped underscores/asterisks in URLs & titles
+    screening_text = ""
+    if details:
+        screening_text = (
+            f"\n\n✅ <b>Remote:</b> {html.escape(str(details.get('remote_evidence', '')))}"
+            f"\n🌍 <b>Iran eligibility:</b> {html.escape(str(details.get('iran_evidence', '')))}"
+            f"\n📝 <b>Application route:</b> {html.escape(str(details.get('application_evidence', '')))}"
+        )
     message = (
         f"🎯 <b>HIGH JOB MATCH FOUND ({score:.1f}%)</b>\n\n"
         f"📌 <b>Title:</b> {html.escape(job.title)}\n"
@@ -72,6 +86,7 @@ def send_telegram_alert(job: Any, score: float, matched_skills: List[str]) -> bo
         f"🌐 <b>Source:</b> {html.escape(job.source)} ({html.escape(job.location)})\n"
         f"🔗 <a href=\"{html.escape(job.url)}\">Apply Here</a>\n"
         f"🛠 <b>Matched Skills:</b> {html.escape(top_skills)}"
+        f"{screening_text}"
     )
     payload = {
         "chat_id": chat_id,
@@ -159,7 +174,9 @@ class JobPosting:
         tags: List[str],
         source: str,
         location: str = "Remote",
-        published_at: str = ""
+        published_at: str = "",
+        remote_evidence: str = "",
+        apply_url: str = ""
     ):
         self.job_id = str(job_id).strip()
         self.title = title.strip()
@@ -170,6 +187,8 @@ class JobPosting:
         self.source = source
         self.location = location.strip() or "Remote"
         self.published_at = published_at.strip() or datetime.now().strftime("%Y-%m-%d")
+        self.remote_evidence = remote_evidence.strip()
+        self.apply_url = apply_url.strip()
 
     def get_searchable_text(self) -> str:
         """Combine all textual fields for matching."""
@@ -281,6 +300,16 @@ class CandidateProfile:
         """Evaluates a job posting against candidate's profile."""
         title_lower = job.title.lower()
         search_text = job.get_searchable_text()
+        screening = screen_job(job)
+        base_details = {
+            "title_score": 0.0,
+            "skill_score": 0.0,
+            "domain_score": 0.0,
+            "matched_count": 0,
+            **screening,
+        }
+        if not screening["screening_passed"]:
+            return 0.0, [], base_details
 
         # Core Technical Anchors: Job MUST mention at least one genuine engineering / hardware / automation term
         core_technical_anchors = [
@@ -294,7 +323,7 @@ class CandidateProfile:
             for anchor in core_technical_anchors
         )
         if not has_technical_anchor:
-            return 0.0, [], {"title_score": 0.0, "skill_score": 0.0, "domain_score": 0.0, "matched_count": 0}
+            return 0.0, [], base_details
 
         # 1. Title Scoring (Max 35.0 pts)
         title_score = 0.0
@@ -364,6 +393,7 @@ class CandidateProfile:
             "skill_score": round(skill_score, 1),
             "domain_score": round(domain_score, 1),
             "matched_count": len(sorted_matched),
+            **screening,
         }
 
         return final_score, sorted_matched, details
@@ -419,8 +449,12 @@ class JobFetcher:
                 tags = item.get("tags", [])
                 location = item.get("location", "Remote")
                 date = item.get("date", "")
+                apply_url = item.get("apply_url", "")
                 if title:
-                    jobs.append(JobPosting(job_id, title, company, url_link, description, tags, "RemoteOK", location, date))
+                    jobs.append(JobPosting(
+                        job_id, title, company, url_link, description, tags, "RemoteOK", location, date,
+                        remote_evidence="RemoteOK remote-jobs API", apply_url=apply_url
+                    ))
         except Exception as e:
             UI.warning(f"Error parsing RemoteOK response: {e}")
 
@@ -451,7 +485,10 @@ class JobFetcher:
                 location = item.get("jobGeo", "Remote")
                 date = item.get("pubDate", "")
                 if title:
-                    jobs.append(JobPosting(job_id, title, company, url_link, description, tags, "Jobicy", location, date))
+                    jobs.append(JobPosting(
+                        job_id, title, company, url_link, description, tags, "Jobicy", location, date,
+                        remote_evidence="Jobicy remote-jobs API"
+                    ))
         except Exception as e:
             UI.warning(f"Error parsing Jobicy response: {e}")
 
@@ -479,8 +516,15 @@ class JobFetcher:
                 tags = item.get("tags", [])
                 location = item.get("location", "Remote")
                 date = item.get("created_at", "")
+                remote_value = item.get("remote")
+                is_remote = remote_value is True or str(remote_value).strip().lower() in {
+                    "true", "yes", "1", "remote", "fully remote"
+                }
                 if title:
-                    jobs.append(JobPosting(job_id, title, company, url_link, description, tags, "Arbeitnow", location, str(date)))
+                    jobs.append(JobPosting(
+                        job_id, title, company, url_link, description, tags, "Arbeitnow", location, str(date),
+                        remote_evidence="Arbeitnow remote=true" if is_remote else ""
+                    ))
         except Exception as e:
             UI.warning(f"Error parsing Arbeitnow response: {e}")
 
@@ -520,7 +564,10 @@ class JobFetcher:
 
                 job_id = f"wwr_{guid.split('/')[-1] if guid else abs(hash(url_link))}"
                 if title:
-                    jobs.append(JobPosting(job_id, title, company, url_link, description, [], "WeWorkRemotely", "Remote", date))
+                    jobs.append(JobPosting(
+                        job_id, title, company, url_link, description, [], "WeWorkRemotely", "Remote", date,
+                        remote_evidence="We Work Remotely remote-jobs RSS"
+                    ))
         except Exception as e:
             UI.warning(f"Error parsing WeWorkRemotely RSS: {e}")
 
@@ -539,7 +586,10 @@ class JobFetcher:
 
 # History Manager for Deduplication and CSV Logging
 class HistoryManager:
-    CSV_HEADERS = ["job_id", "timestamp", "title", "company", "match_score", "url", "source", "location", "matched_skills"]
+    CSV_HEADERS = [
+        "job_id", "timestamp", "title", "company", "match_score", "url", "source", "location",
+        "matched_skills", "remote_evidence", "iran_evidence", "application_evidence"
+    ]
 
     def __init__(self, filename: str = "jobs_history.csv"):
         self.filename = filename
@@ -556,11 +606,24 @@ class HistoryManager:
             try:
                 with open(self.filename, "r", newline="", encoding="utf-8") as f:
                     reader = csv.DictReader(f)
-                    for row in reader:
-                        if "job_id" in row and row["job_id"]:
-                            self.seen_job_ids.add(row["job_id"].strip())
-                        if "url" in row and row["url"]:
-                            self.seen_urls.add(row["url"].strip().lower())
+                    old_headers = reader.fieldnames or []
+                    rows = list(reader)
+
+                for row in rows:
+                    if row.get("job_id"):
+                        self.seen_job_ids.add(row["job_id"].strip())
+                    if row.get("url"):
+                        self.seen_urls.add(row["url"].strip().lower())
+
+                # Preserve all existing history while extending older CSV rows with blank evidence fields.
+                if any(header not in old_headers for header in self.CSV_HEADERS):
+                    temp_filename = self.filename + ".tmp"
+                    with open(temp_filename, "w", newline="", encoding="utf-8") as f:
+                        writer = csv.DictWriter(f, fieldnames=self.CSV_HEADERS)
+                        writer.writeheader()
+                        for row in rows:
+                            writer.writerow({header: row.get(header, "") or "" for header in self.CSV_HEADERS})
+                    os.replace(temp_filename, self.filename)
             except Exception as e:
                 UI.warning(f"Could not load previous jobs history: {e}")
 
@@ -571,7 +634,13 @@ class HistoryManager:
             return True
         return False
 
-    def record_job(self, job: JobPosting, score: float, matched_skills: List[str]) -> None:
+    def record_job(
+        self,
+        job: JobPosting,
+        score: float,
+        matched_skills: List[str],
+        details: Optional[Dict[str, Any]] = None
+    ) -> None:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         skills_str = ", ".join(matched_skills[:12])
 
@@ -586,7 +655,10 @@ class HistoryManager:
                 job.url,
                 job.source,
                 job.location,
-                skills_str
+                skills_str,
+                (details or {}).get("remote_evidence", ""),
+                (details or {}).get("iran_evidence", ""),
+                (details or {}).get("application_evidence", "")
             ])
 
         self.seen_job_ids.add(job.job_id)
@@ -605,6 +677,9 @@ def display_job_alert(job: JobPosting, score: float, matched_skills: List[str], 
     print(f" {UI.BOLD}Source     :{UI.RESET} {job.source} ({job.location})")
     print(f" {UI.BOLD}Apply Link :{UI.RESET} {UI.CYAN}{job.url}{UI.RESET}")
     print(f" {UI.BOLD}Breakdown  :{UI.RESET} Title: {details['title_score']} pts | Skills: {details['skill_score']} pts | Domain: {details['domain_score']} pts")
+    print(f" {UI.BOLD}Remote     :{UI.RESET} {details.get('remote_evidence', 'Not confirmed')}")
+    print(f" {UI.BOLD}Iran       :{UI.RESET} {details.get('iran_evidence', 'Not confirmed')}")
+    print(f" {UI.BOLD}Apply      :{UI.RESET} {details.get('application_evidence', 'Not confirmed')}")
     if matched_skills:
         top_skills = ", ".join(matched_skills[:10])
         print(f" {UI.BOLD}Matched    :{UI.RESET} {UI.YELLOW}{top_skills}{UI.RESET}")
@@ -630,6 +705,8 @@ class RemoteJobHunterBot:
             "total_fetched": len(jobs),
             "duplicates_skipped": 0,
             "evaluated": 0,
+            "criteria_filtered": 0,
+            "below_score_threshold": 0,
             "high_matches": 0
         }
 
@@ -645,18 +722,25 @@ class RemoteJobHunterBot:
 
             stats["evaluated"] += 1
             score, matched_skills, details = self.profile.evaluate_job(job)
+            if not details.get("screening_passed", False):
+                stats["criteria_filtered"] += 1
+                continue
 
             if score >= self.min_score:
                 stats["high_matches"] += 1
                 display_job_alert(job, score, matched_skills, details)
-                send_telegram_alert(job, score, matched_skills)  # Triggers Telegram push notification
-                self.history.record_job(job, score, matched_skills)
+                send_telegram_alert(job, score, matched_skills, details)  # Triggers Telegram push notification
+                self.history.record_job(job, score, matched_skills, details)
                 time.sleep(1.0)  # Rate limiting for Telegram API & proxy stability
+            else:
+                stats["below_score_threshold"] += 1
 
         UI.header("Cycle Summary")
         print(f" Total Jobs Fetched   : {stats['total_fetched']}")
         print(f" Duplicates Skipped   : {stats['duplicates_skipped']}")
         print(f" Fresh Evaluated      : {stats['evaluated']}")
+        print(f" Criteria Filtered    : {stats['criteria_filtered']} (remote / Iran / simple apply not verified)")
+        print(f" Below Score Threshold: {stats['below_score_threshold']}")
         print(f" Matches (>= {self.min_score}%) : {UI.BOLD}{UI.GREEN}{stats['high_matches']}{UI.RESET}")
         print(f"{UI.CYAN}{'=' * 70}{UI.RESET}\n")
 

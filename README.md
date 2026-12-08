@@ -1,6 +1,6 @@
 # 24/7 Remote Job Hunter Bot
 
-Automated Python bot that parses `resume.json`, fetches remote jobs from public APIs & RSS feeds, evaluates job descriptions against your engineering skills, prints console alerts, and logs jobs with a **match score >= 50%** into `jobs_history.csv` while preventing duplicates and sending instant push notifications to Telegram.
+Automated Python bot that parses `resume.json`, fetches remote jobs from public APIs & RSS feeds, evaluates job descriptions against your engineering skills, prints console alerts, and logs jobs that meet the configurable match threshold (default **45%**) into `jobs_history.csv` while preventing duplicates and sending instant push notifications to Telegram.
 
 ---
 
@@ -23,6 +23,18 @@ Automated Python bot that parses `resume.json`, fetches remote jobs from public 
   - Automatically maintains `jobs_history.csv` with job IDs, timestamps, company, score, and application links.
   - Skips already evaluated or logged jobs across runs.
 - **24/7 Daemon Mode**: Runs in the background with customizable intervals (default: 30 minutes) and graceful shutdown (`Ctrl+C`).
+
+---
+
+## Iran-eligible, easy-apply screening
+
+The existing project name and job sources are unchanged. A job is only scored, alerted, and added to history when all of these gates pass:
+
+- **Fully remote:** The source must explicitly identify the job as remote (RemoteOK, Jobicy, and We Work Remotely are remote-job feeds; Arbeitnow must provide `remote=true`). Explicit hybrid, on-site, or office-based wording rejects the listing.
+- **Eligible from Iran:** The posting must explicitly name Iran or clearly say applicants can work remotely worldwide/from anywhere/all countries. Iran-related exclusions, sanctions wording, and clear region-only limits reject the listing. “Remote” alone is not proof of Iran eligibility.
+- **Simple application:** The posting must explicitly say Easy Apply, Quick Apply, one-click, or give a direct email CV/resume application route. A generic “Apply” link is not treated as evidence of a short application.
+
+Evidence for all three gates appears in terminal/Telegram alerts and in three added CSV columns. Existing `jobs_history.csv` rows are preserved and migrated to the expanded header on the next run. Results can be sparse because the public feeds often expose a job link and description but do not structure applicant-country eligibility or application steps; unverified jobs are intentionally withheld rather than guessed eligible.
 
 ---
 
